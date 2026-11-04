@@ -105,7 +105,14 @@ function migrate(raw) {
   }
   const months = {};
   Object.keys(base.months || {}).forEach((key) => {
-    months[key] = { ...base.months[key], savingsPlan: base.months[key].savingsPlan || [] };
+    const m = base.months[key];
+    const income = (Number(m.income && m.income.husband) || 0) + (Number(m.income && m.income.wife) || 0);
+    const savingsPlan = (m.savingsPlan || []).map((s) => {
+      if (s.amount !== undefined) return s;
+      const { percent, ...rest } = s;
+      return { ...rest, amount: Math.round((income * (Number(percent) || 0)) / 100) };
+    });
+    months[key] = { ...m, savingsPlan };
   });
   return { ...base, months, deposits: base.deposits || [], stocks: base.stocks || [], pensions: base.pensions || [] };
 }
@@ -415,11 +422,10 @@ function IncomeTab({ month, updateMonth, totals }) {
 
 function SavingsPlanTab({ month, addMonthRow, removeMonthRow, editMonthRow, totals }) {
   const plan = month.savingsPlan || [];
-  const totalPercent = plan.reduce((s, x) => s + (Number(x.percent) || 0), 0);
-  const plannedAmount = (pct) => Math.round((totals.totalIncome * (Number(pct) || 0)) / 100);
-  const totalPlanned = plannedAmount(totalPercent);
+  const totalPlanned = plan.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+  const totalPercent = totals.totalIncome > 0 ? Math.round((totalPlanned / totals.totalIncome) * 1000) / 10 : 0;
   const doneCount = plan.filter((x) => x.done).length;
-  const doneAmount = plan.filter((x) => x.done).reduce((s, x) => s + plannedAmount(x.percent), 0);
+  const doneAmount = plan.filter((x) => x.done).reduce((s, x) => s + (Number(x.amount) || 0), 0);
 
   const toggleDone = (id, checked) => {
     editMonthRow("savingsPlan", id, "done", checked);
@@ -440,20 +446,17 @@ function SavingsPlanTab({ month, addMonthRow, removeMonthRow, editMonthRow, tota
         <LedgerLine label={leftover >= 0 ? "남는 금액 (미배정)" : "부족액 (초과 지출)"} value={Math.abs(leftover)} strong />
       </Card>
       <Card title="저축 계획 (선저축 후지출)">
-        <div style={styles.ledgerLine}><span>총 배분 비율</span><span style={styles.mono}>{totalPercent}%</span></div>
-        <LedgerLine label="계획 저축액 (수입 기준)" value={totalPlanned} />
+        <LedgerLine label="계획 저축액 합계" value={totalPlanned} />
+        <div style={styles.ledgerLine}><span>수입 대비 저축 비중</span><span style={styles.mono}>{totalPercent}%</span></div>
       </Card>
       <div className="card-box" style={styles.card}>
-        <div style={styles.cardTitleRow}><div style={styles.cardTitle}>저축 항목</div><PillButton onClick={() => addMonthRow("savingsPlan", { name: "", percent: 0, done: false, doneDate: "" })}>+ 항목 추가</PillButton></div>
-        {plan.length === 0 && <EmptyState text="예: 청년도약계좌 20%, 청약저축 10% 처럼 수입 대비 저축 비율을 정해보세요." />}
+        <div style={styles.cardTitleRow}><div style={styles.cardTitle}>저축 항목</div><PillButton onClick={() => addMonthRow("savingsPlan", { name: "", amount: 0, done: false, doneDate: "" })}>+ 항목 추가</PillButton></div>
+        {plan.length === 0 && <EmptyState text="예: 청년도약계좌 500,000원 처럼 이번 달 저축할 금액을 정해보세요." />}
         {plan.map((s) => (
           <div key={s.id} style={styles.itemRow}>
             <div style={styles.rowEditSavingsPlan}>
               <input style={styles.inputText} placeholder="예: 청년도약계좌" value={s.name} onChange={(e) => editMonthRow("savingsPlan", s.id, "name", e.target.value)} />
-              <div style={styles.percentWrap}>
-                <input style={{ ...styles.inputMoney, paddingRight: 26, width: 60 }} placeholder="비율" type="number" value={s.percent} onChange={(e) => editMonthRow("savingsPlan", s.id, "percent", e.target.value)} />
-                <span style={styles.percentSign}>%</span>
-              </div>
+              <MoneyInput style={styles.inputMoney} placeholder="금액" value={s.amount} onChange={(v) => editMonthRow("savingsPlan", s.id, "amount", v)} />
               <IconRemoveButton onClick={() => removeMonthRow("savingsPlan", s.id)} />
             </div>
             <div style={styles.savingsPlanMeta}>
@@ -464,7 +467,7 @@ function SavingsPlanTab({ month, addMonthRow, removeMonthRow, editMonthRow, tota
               {s.done && (
                 <input style={styles.inputDate} type="date" value={s.doneDate || ""} onChange={(e) => editMonthRow("savingsPlan", s.id, "doneDate", e.target.value)} />
               )}
-              <span style={styles.savingsPlanAmount}>{won(plannedAmount(s.percent))}원</span>
+              <span style={styles.savingsPlanAmount}>{totals.totalIncome > 0 ? `수입의 ${Math.round(((Number(s.amount) || 0) / totals.totalIncome) * 1000) / 10}%` : ""}</span>
             </div>
           </div>
         ))}
@@ -720,9 +723,7 @@ const styles = {
   legendDot: { width: 10, height: 10, borderRadius: "50%", flexShrink: 0 },
   legendLabel: { flex: 1 },
   legendValue: { fontWeight: 600, color: c.ink, fontVariantNumeric: "tabular-nums" },
-  rowEditSavingsPlan: { display: "grid", gridTemplateColumns: "1fr 100px 32px", gap: 8, marginBottom: 10, alignItems: "center" },
-  percentWrap: { position: "relative", display: "flex", alignItems: "center" },
-  percentSign: { position: "absolute", right: 12, fontSize: 13.5, color: c.muted, pointerEvents: "none" },
+  rowEditSavingsPlan: { display: "grid", gridTemplateColumns: "1fr 140px 32px", gap: 8, marginBottom: 10, alignItems: "center" },
   savingsPlanMeta: { display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", paddingLeft: 2 },
   checkLabel: { display: "flex", alignItems: "center", gap: 6, fontSize: 13.5, color: c.body, cursor: "pointer" },
   savingsPlanAmount: { marginLeft: "auto", fontSize: 13.5, fontWeight: 600, color: c.ink, fontVariantNumeric: "tabular-nums" },
