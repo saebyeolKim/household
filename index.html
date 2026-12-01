@@ -54,7 +54,7 @@
     .nav-pill { padding: 9px 18px !important; font-size: 14px !important; }
     .page-wrap { padding: 24px 24px 48px 24px !important; }
     .card-box { padding: 24px !important; }
-    .history-row { grid-template-columns: 90px 1fr 1fr 1fr !important; }
+    .history-row { grid-template-columns: 90px 1fr 1fr 1fr 1fr !important; }
     .history-row .h-month { grid-column: auto; }
     input, select { font-size: 13.5px !important; }
     .field-money-full input { font-size: 16px !important; }
@@ -81,9 +81,15 @@ const won = (n) => (Number(n) || 0).toLocaleString("ko-KR");
 const uid = () => Math.random().toString(36).slice(2, 9);
 const monthKeyLabel = (key) => { const [y, m] = key.split("-").map(Number); return `${y}년 ${m}월`; };
 const addMonths = (key, delta) => { const [y, m] = key.split("-").map(Number); const d = new Date(y, m - 1 + delta, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
-const emptyMonth = () => ({ income: { husband: 0, wife: 0 }, allowance: { husband: 400000, wife: 400000 }, fixed: [], variable: [], savingsPlan: [] });
-const cloneMonthForward = (src) => ({ income: { ...src.income }, allowance: { ...src.allowance }, fixed: src.fixed.map((f) => ({ ...f })), variable: [], savingsPlan: (src.savingsPlan || []).map((s) => ({ ...s, done: false, doneDate: "" })) });
-const DEFAULT_DATA = { currentMonth: START_MONTH, months: { [START_MONTH]: emptyMonth() }, savings: [], debts: [], deposits: [], stocks: [], pensions: [] };
+const ASSET_KEYS = ["deposits", "stocks", "pensions"];
+const copyAssets = (src) => ({ deposits: (src.deposits || []).map((x) => ({ ...x })), stocks: (src.stocks || []).map((x) => ({ ...x })), pensions: (src.pensions || []).map((x) => ({ ...x })) });
+const hasAssetArrays = (m) => ASSET_KEYS.some((k) => Array.isArray(m[k]));
+const hasAssetRows = (m) => ASSET_KEYS.some((k) => (m[k] || []).length > 0);
+const sumAmount = (arr) => (arr || []).reduce((s, x) => s + (Number(x.amount) || 0), 0);
+const assetTotalsOf = (m) => { const deposits = sumAmount(m.deposits), stocks = sumAmount(m.stocks), pensions = sumAmount(m.pensions); return { deposits, stocks, pensions, total: deposits + stocks + pensions }; };
+const emptyMonth = () => ({ income: { husband: 0, wife: 0 }, allowance: { husband: 400000, wife: 400000 }, fixed: [], variable: [], savingsPlan: [], deposits: [], stocks: [], pensions: [] });
+const cloneMonthForward = (src) => ({ income: { ...src.income }, allowance: { ...src.allowance }, fixed: src.fixed.map((f) => ({ ...f })), variable: [], savingsPlan: (src.savingsPlan || []).map((s) => ({ ...s, done: false, doneDate: "" })), ...copyAssets(src) });
+const DEFAULT_DATA = { currentMonth: START_MONTH, months: { [START_MONTH]: emptyMonth() }, savings: [], debts: [] };
 const CATEGORIES = ["식비", "생활용품", "문화/여가", "경조사", "의료", "교통", "기타"];
 
 const c = {
@@ -103,18 +109,32 @@ function migrate(raw) {
   } else {
     base = DEFAULT_DATA;
   }
+  // 자산은 월별로 저장한다. 예전 형식(최상위 deposits/stocks/pensions)은 "어느 달에도 자산 배열이 없을 때"만
+  // 현재 월로 옮기고, 이후 달은 앞달 값을 이어받는다. 이후부터는 자산 배열이 없는 달은 가장 가까운 앞달을 복사한다.
+  const { deposits: legacyDeposits, stocks: legacyStocks, pensions: legacyPensions, ...rest } = base;
+  const keys = Object.keys(base.months || {}).sort();
+  const alreadyMonthly = keys.some((k) => hasAssetArrays(base.months[k]));
+  const seedKey = alreadyMonthly ? null : (keys.includes(base.currentMonth) ? base.currentMonth : keys[keys.length - 1]);
+  const legacy = { deposits: legacyDeposits || [], stocks: legacyStocks || [], pensions: legacyPensions || [] };
   const months = {};
-  Object.keys(base.months || {}).forEach((key) => {
+  let prevAssets = null;
+  keys.forEach((key) => {
     const m = base.months[key];
     const income = (Number(m.income && m.income.husband) || 0) + (Number(m.income && m.income.wife) || 0);
     const savingsPlan = (m.savingsPlan || []).map((s) => {
       if (s.amount !== undefined) return s;
-      const { percent, ...rest } = s;
-      return { ...rest, amount: Math.round((income * (Number(percent) || 0)) / 100) };
+      const { percent, ...others } = s;
+      return { ...others, amount: Math.round((income * (Number(percent) || 0)) / 100) };
     });
-    months[key] = { ...m, savingsPlan };
+    let assets;
+    if (hasAssetArrays(m)) assets = { deposits: m.deposits || [], stocks: m.stocks || [], pensions: m.pensions || [] };
+    else if (key === seedKey) assets = copyAssets(legacy);
+    else if (prevAssets) assets = copyAssets(prevAssets);
+    else assets = { deposits: [], stocks: [], pensions: [] };
+    prevAssets = assets;
+    months[key] = { ...m, savingsPlan, ...assets };
   });
-  return { ...base, months, deposits: base.deposits || [], stocks: base.stocks || [], pensions: base.pensions || [] };
+  return { ...rest, months };
 }
 
 /* ---------------- Cloudflare API helpers ---------------- */
@@ -271,12 +291,18 @@ function HouseholdLedger({ pin }) {
     return { principal, remaining, pct: principal > 0 ? Math.min(100, Math.round(((principal - remaining) / principal) * 100)) : 0 };
   }, [data.debts]);
 
-  const assetTotals = useMemo(() => {
-    const deposits = data.deposits.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-    const stocks = data.stocks.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-    const pensions = data.pensions.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-    return { deposits, stocks, pensions, total: deposits + stocks + pensions };
-  }, [data.deposits, data.stocks, data.pensions]);
+  const assetTotals = assetTotalsOf(month);
+
+  // 전월 비교: 바로 앞달에 자산 기록이 있을 때만 비교한다(기록 없음 ≠ 0원)
+  const prevAssets = useMemo(() => {
+    const prevKey = Object.keys(data.months).filter((k) => k < currentMonth).sort().pop();
+    const prev = prevKey ? data.months[prevKey] : null;
+    return prev && hasAssetRows(prev) ? { key: prevKey, month: prev, totals: assetTotalsOf(prev) } : null;
+  }, [data.months, currentMonth]);
+
+  const assetHistory = useMemo(() => Object.keys(data.months).sort()
+    .filter((k) => hasAssetRows(data.months[k]))
+    .map((k) => ({ key: k, ...assetTotalsOf(data.months[k]) })), [data.months]);
 
   const categoryBreakdown = useMemo(() => {
     const map = {};
@@ -289,7 +315,7 @@ function HouseholdLedger({ pin }) {
     const m = data.months[key];
     const income = (Number(m.income.husband) || 0) + (Number(m.income.wife) || 0);
     const expense = m.fixed.reduce((s, x) => s + (Number(x.amount) || 0), 0) + (Number(m.allowance.husband) || 0) + (Number(m.allowance.wife) || 0) + m.variable.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-    return { key, income, expense, net: income - expense };
+    return { key, income, expense, net: income - expense, assets: hasAssetRows(m) ? assetTotalsOf(m).total : null };
   }), [data.months]);
 
   const tabs = [
@@ -298,7 +324,7 @@ function HouseholdLedger({ pin }) {
     { id: "fixed", label: "고정지출·용돈" }, { id: "variable", label: "공동지출내역" },
     { id: "savings", label: "저축목표" }, { id: "assets", label: "자산현황" }, { id: "debts", label: "대출관리" },
   ];
-  const monthTabs = ["income", "savingsPlan", "fixed", "variable"];
+  const monthTabs = ["income", "savingsPlan", "fixed", "variable", "assets"];
   const saveLabel = { idle: "저장됨", saving: "저장 중...", saved: "저장됨", error: "저장 실패 (연결 확인)" }[saveState];
 
   return (
@@ -332,13 +358,13 @@ function HouseholdLedger({ pin }) {
           <div style={styles.eyebrowRow}>누적 데이터 · 월과 무관하게 계속 관리돼요</div>
         )}
 
-        {tab === "dashboard" && <Dashboard totals={totals} savingsProgress={savingsProgress} debtProgress={debtProgress} assetTotals={assetTotals} categoryBreakdown={categoryBreakdown} data={data} monthHistory={monthHistory} />}
+        {tab === "dashboard" && <Dashboard totals={totals} savingsProgress={savingsProgress} debtProgress={debtProgress} assetTotals={assetTotals} prevAssets={prevAssets} categoryBreakdown={categoryBreakdown} data={data} monthHistory={monthHistory} />}
         {tab === "income" && <IncomeTab month={month} updateMonth={updateMonth} totals={totals} />}
         {tab === "savingsPlan" && <SavingsPlanTab month={month} addMonthRow={addMonthRow} removeMonthRow={removeMonthRow} editMonthRow={editMonthRow} totals={totals} />}
         {tab === "fixed" && <FixedTab month={month} updateMonth={updateMonth} addMonthRow={addMonthRow} removeMonthRow={removeMonthRow} editMonthRow={editMonthRow} totals={totals} />}
         {tab === "variable" && <VariableTab month={month} addMonthRow={addMonthRow} removeMonthRow={removeMonthRow} editMonthRow={editMonthRow} />}
         {tab === "savings" && <SavingsTab data={data} addRow={addRow} removeRow={removeRow} editRow={editRow} />}
-        {tab === "assets" && <AssetsTab data={data} addRow={addRow} removeRow={removeRow} editRow={editRow} assetTotals={assetTotals} />}
+        {tab === "assets" && <AssetsTab month={month} addMonthRow={addMonthRow} removeMonthRow={removeMonthRow} editMonthRow={editMonthRow} assetTotals={assetTotals} prevAssets={prevAssets} assetHistory={assetHistory} />}
         {tab === "debts" && <DebtsTab data={data} addRow={addRow} removeRow={removeRow} editRow={editRow} debtProgress={debtProgress} />}
       </div>
     </div>
@@ -349,7 +375,13 @@ function RatingDisplay({ value, label }) {
   return (<div style={styles.ratingBlock}><div style={styles.ratingRow}><span style={styles.ratingOrnament}/><span style={{...styles.ratingNumber,color:c.ink}}>{value}%</span><span style={styles.ratingOrnament}/></div><div style={styles.ratingLabel}>{label}</div></div>);
 }
 
-function Dashboard({ totals, savingsProgress, debtProgress, assetTotals, categoryBreakdown, data, monthHistory }) {
+function Delta({ value }) {
+  if (!value) return <span style={styles.deltaFlat}>변동 없음</span>;
+  const up = value > 0;
+  return <span style={{ ...styles.deltaBase, color: up ? c.primary : c.chartBlue }}>{up ? "▲" : "▼"} {won(Math.abs(value))}원</span>;
+}
+
+function Dashboard({ totals, savingsProgress, debtProgress, assetTotals, prevAssets, categoryBreakdown, data, monthHistory }) {
   return (
     <div>
       <div className="grid3" style={styles.grid3}>
@@ -366,6 +398,7 @@ function Dashboard({ totals, savingsProgress, debtProgress, assetTotals, categor
       </Card>
       <Card title="자산 요약">
         <LedgerLine label="총 자산 (예적금·주식·연금)" value={assetTotals.total} />
+        {prevAssets && <div style={styles.ledgerLine}><span>전월({monthKeyLabel(prevAssets.key)}) 대비</span><Delta value={assetTotals.total - prevAssets.totals.total} /></div>}
         <LedgerLine label="대출 잔액" value={debtProgress.remaining} />
         <LedgerLine label="순자산" value={assetTotals.total - debtProgress.remaining} strong />
       </Card>
@@ -399,6 +432,7 @@ function Dashboard({ totals, savingsProgress, debtProgress, assetTotals, categor
               <span style={styles.historyStat}>수입 <b style={styles.mono}>{won(h.income)}</b></span>
               <span style={styles.historyStat}>지출 <b style={styles.mono}>{won(h.expense)}</b></span>
               <span style={{ ...styles.historyStat, color: h.net < 0 ? c.error : c.ink, fontWeight: 700 }}>순 {h.net < 0 ? "-" : ""}{won(Math.abs(h.net))}</span>
+              {h.assets !== null && <span style={styles.historyStat}>자산 <b style={styles.mono}>{won(h.assets)}</b></span>}
             </div>
           ))}
         </Card>
@@ -564,38 +598,77 @@ function Donut({ segments, total }) {
     </div>
   );
 }
-function LegendItem({ color, label, value }) {
-  return (<div style={styles.legendItem}><span style={{ ...styles.legendDot, background: color }} /><span style={styles.legendLabel}>{label}</span><span style={styles.legendValue}>{won(value)}원</span></div>);
+function LegendItem({ color, label, value, delta }) {
+  return (
+    <div>
+      <div style={styles.legendItem}><span style={{ ...styles.legendDot, background: color }} /><span style={styles.legendLabel}>{label}</span><span style={styles.legendValue}>{won(value)}원</span></div>
+      {delta !== undefined && <div style={styles.legendDelta}><Delta value={delta} /></div>}
+    </div>
+  );
 }
 
-function AssetsTab({ data, addRow, removeRow, editRow, assetTotals }) {
+function AssetsTab({ month, addMonthRow, removeMonthRow, editMonthRow, assetTotals, prevAssets, assetHistory }) {
   const groups = [
     { key: "deposits", title: "예금 / 적금", color: c.primary, placeholder: "예: 청약저축" },
     { key: "stocks", title: "주식 / 펀드", color: c.chartBlue, placeholder: "예: 삼성전자" },
     { key: "pensions", title: "연금", color: c.chartGreen, placeholder: "예: 개인연금" },
   ];
+  const catDelta = (g) => (prevAssets ? assetTotals[g.key] - prevAssets.totals[g.key] : undefined);
+  const hasRows = groups.some((g) => (month[g.key] || []).length > 0);
+  const maxTotal = Math.max(0, ...assetHistory.map((h) => h.total));
+  const trend = assetHistory.map((h, i) => ({ ...h, delta: i > 0 ? h.total - assetHistory[i - 1].total : null })).reverse();
+
   return (
     <div>
       <Card title="자산 구성">
         <div style={styles.assetSummaryRow}>
           <Donut segments={groups.map((g) => ({ value: assetTotals[g.key], color: g.color }))} total={assetTotals.total} />
           <div style={styles.assetLegend}>
-            {groups.map((g) => (<LegendItem key={g.key} color={g.color} label={g.title} value={assetTotals[g.key]} />))}
+            {groups.map((g) => (<LegendItem key={g.key} color={g.color} label={g.title} value={assetTotals[g.key]} delta={catDelta(g)} />))}
           </div>
         </div>
         <LedgerLine label="총 자산 합계" value={assetTotals.total} strong />
+        {prevAssets
+          ? <div style={styles.ledgerLineNoBorder}><span>전월({monthKeyLabel(prevAssets.key)}) 대비</span><Delta value={assetTotals.total - prevAssets.totals.total} /></div>
+          : hasRows && <div style={styles.assetNote}>앞달 자산 기록이 없어 증감은 다음 달부터 비교돼요.</div>}
       </Card>
+
+      <Card title="월별 자산 추이">
+        {trend.length === 0 && <EmptyState text="자산 항목을 입력하면 월별 추이가 쌓여요." />}
+        {trend.map((h) => (
+          <div key={h.key} style={styles.trendRow}>
+            <div style={styles.trendHead}>
+              <span style={styles.historyMonth}>{monthKeyLabel(h.key)}</span>
+              <span style={styles.trendTotal}>{won(h.total)}원</span>
+              {h.delta !== null && <Delta value={h.delta} />}
+            </div>
+            <div style={styles.trendBarTrack}>
+              {groups.map((g) => (<div key={g.key} style={{ width: `${maxTotal ? (h[g.key] / maxTotal) * 100 : 0}%`, background: g.color, height: "100%" }} />))}
+            </div>
+          </div>
+        ))}
+        {trend.length === 1 && <div style={styles.assetNote}>다음 달로 넘어가 금액을 갱신하면 늘고 준 금액이 여기에 표시돼요. 자산 항목은 다음 달로 그대로 이어져요.</div>}
+      </Card>
+
       {groups.map((g) => (
         <div key={g.key} className="card-box" style={styles.card}>
-          <div style={styles.cardTitleRow}><div style={styles.cardTitle}>{g.title}</div><PillButton onClick={() => addRow(g.key, { name: "", amount: 0 })}>+ 항목 추가</PillButton></div>
-          {data[g.key].length === 0 && <EmptyState text={`보유 중인 ${g.title} 항목을 추가하세요.`} />}
-          {data[g.key].map((item) => (
-            <div key={item.id} style={styles.rowEditAsset}>
-              <input style={styles.inputText} placeholder={g.placeholder} value={item.name} onChange={(e) => editRow(g.key, item.id, "name", e.target.value)} />
-              <MoneyInput style={styles.inputMoney} placeholder="금액" value={item.amount} onChange={(v) => editRow(g.key, item.id, "amount", v)} />
-              <IconRemoveButton onClick={() => removeRow(g.key, item.id)} />
-            </div>
-          ))}
+          <div style={styles.cardTitleRow}><div style={styles.cardTitle}>{g.title}</div><PillButton onClick={() => addMonthRow(g.key, { name: "", amount: 0 })}>+ 항목 추가</PillButton></div>
+          {(month[g.key] || []).length === 0 && <EmptyState text={`보유 중인 ${g.title} 항목을 추가하세요.`} />}
+          {(month[g.key] || []).map((item) => {
+            const prevItem = prevAssets ? (prevAssets.month[g.key] || []).find((p) => p.id === item.id) : null;
+            const diff = prevItem ? (Number(item.amount) || 0) - (Number(prevItem.amount) || 0) : 0;
+            return (
+              <div key={item.id}>
+                <div style={styles.rowEditAsset}>
+                  <input style={styles.inputText} placeholder={g.placeholder} value={item.name} onChange={(e) => editMonthRow(g.key, item.id, "name", e.target.value)} />
+                  <MoneyInput style={styles.inputMoney} placeholder="금액" value={item.amount} onChange={(v) => editMonthRow(g.key, item.id, "amount", v)} />
+                  <IconRemoveButton onClick={() => removeMonthRow(g.key, item.id)} />
+                </div>
+                {prevAssets && !prevItem && <div style={styles.itemDelta}><span style={styles.deltaFlat}>이번 달 신규</span></div>}
+                {prevItem && diff !== 0 && <div style={styles.itemDelta}><span style={styles.deltaFlat}>전월 대비&nbsp;</span><Delta value={diff} /></div>}
+              </div>
+            );
+          })}
           <LedgerLine label={`${g.title} 합계`} value={assetTotals[g.key]} strong />
         </div>
       ))}
@@ -697,7 +770,7 @@ const styles = {
   barTrack: { flex: 1, background: c.surfaceStrong, height: 10, borderRadius: 999, overflow: "hidden" },
   barFill: { height: "100%", background: c.ink, borderRadius: 999 },
   barValue: { width: 92, textAlign: "right", fontSize: 13, color: c.body, flexShrink: 0, fontVariantNumeric: "tabular-nums" },
-  historyRow: { display: "grid", gridTemplateColumns: "90px 1fr 1fr 1fr", gap: 8, padding: "10px 0", borderBottom: `1px solid ${c.hairlineSoft}`, fontSize: 13, color: c.body, alignItems: "center" },
+  historyRow: { display: "grid", gridTemplateColumns: "90px 1fr 1fr 1fr 1fr", gap: 8, padding: "10px 0", borderBottom: `1px solid ${c.hairlineSoft}`, fontSize: 13, color: c.body, alignItems: "center" },
   historyMonth: { fontWeight: 600, color: c.ink },
   historyStat: { fontSize: 12.5, color: c.muted },
   fieldLabel: { display: "flex", flexDirection: "column", gap: 8, fontSize: 13, color: c.muted, fontWeight: 500 },
@@ -721,6 +794,16 @@ const styles = {
   assetLegend: { display: "flex", flexDirection: "column", gap: 10, flex: 1, minWidth: 180 },
   legendItem: { display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, color: c.body },
   legendDot: { width: 10, height: 10, borderRadius: "50%", flexShrink: 0 },
+  legendDelta: { paddingLeft: 18, marginTop: 2 },
+  deltaBase: { fontSize: 12.5, fontWeight: 600, fontVariantNumeric: "tabular-nums" },
+  deltaFlat: { fontSize: 12.5, color: c.mutedSoft },
+  ledgerLineNoBorder: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 0 0 0", fontSize: 13.5, color: c.body },
+  assetNote: { fontSize: 12.5, color: c.mutedSoft, paddingTop: 10, lineHeight: 1.5 },
+  trendRow: { padding: "10px 0", borderBottom: `1px solid ${c.hairlineSoft}` },
+  trendHead: { display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", marginBottom: 8 },
+  trendTotal: { fontSize: 14, fontWeight: 700, color: c.ink, fontVariantNumeric: "tabular-nums", marginRight: "auto" },
+  trendBarTrack: { display: "flex", height: 8, borderRadius: 999, overflow: "hidden", background: c.surfaceStrong },
+  itemDelta: { margin: "-2px 0 10px 2px", display: "flex", alignItems: "center" },
   legendLabel: { flex: 1 },
   legendValue: { fontWeight: 600, color: c.ink, fontVariantNumeric: "tabular-nums" },
   rowEditSavingsPlan: { display: "grid", gridTemplateColumns: "1fr 140px 32px", gap: 8, marginBottom: 10, alignItems: "center" },
