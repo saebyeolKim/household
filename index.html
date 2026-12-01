@@ -618,6 +618,13 @@ function AssetsTab({ month, addMonthRow, removeMonthRow, editMonthRow, assetTota
   const maxTotal = Math.max(0, ...assetHistory.map((h) => h.total));
   const trend = assetHistory.map((h, i) => ({ ...h, delta: i > 0 ? h.total - assetHistory[i - 1].total : null })).reverse();
 
+  // 월별 추이는 계속 쌓이므로 접기/펼치기(기억함) + 최근 6개월만 우선 표시
+  const TREND_PREVIEW = 6;
+  const [trendOpen, setTrendOpen] = useState(() => { try { return localStorage.getItem("ledger-trend-open") !== "0"; } catch (e) { return true; } });
+  const [showAllTrend, setShowAllTrend] = useState(false);
+  const toggleTrend = () => { const next = !trendOpen; setTrendOpen(next); try { localStorage.setItem("ledger-trend-open", next ? "1" : "0"); } catch (e) {} };
+  const visibleTrend = showAllTrend ? trend : trend.slice(0, TREND_PREVIEW);
+
   return (
     <div>
       <Card title="자산 구성">
@@ -633,9 +640,14 @@ function AssetsTab({ month, addMonthRow, removeMonthRow, editMonthRow, assetTota
           : hasRows && <div style={styles.assetNote}>앞달 자산 기록이 없어 증감은 다음 달부터 비교돼요.</div>}
       </Card>
 
-      <Card title="월별 자산 추이">
+      <div className="card-box" style={styles.card}>
+        <button style={styles.collapseHead} onClick={toggleTrend} aria-expanded={trendOpen}>
+          <span style={{ ...styles.cardTitle, marginBottom: 0 }}>월별 자산 추이</span>
+          <span style={styles.collapseHint}>{trend.length > 0 ? `${trend.length}개월 ` : ""}{trendOpen ? "접기 ▴" : "펼치기 ▾"}</span>
+        </button>
+        {trendOpen && <div style={{ marginTop: 14 }}>
         {trend.length === 0 && <EmptyState text="자산 항목을 입력하면 월별 추이가 쌓여요." />}
-        {trend.map((h) => (
+        {visibleTrend.map((h) => (
           <div key={h.key} style={styles.trendRow}>
             <div style={styles.trendHead}>
               <span style={styles.historyMonth}>{monthKeyLabel(h.key)}</span>
@@ -647,8 +659,10 @@ function AssetsTab({ month, addMonthRow, removeMonthRow, editMonthRow, assetTota
             </div>
           </div>
         ))}
+        {trend.length > TREND_PREVIEW && <button style={styles.moreBtn} onClick={() => setShowAllTrend(!showAllTrend)}>{showAllTrend ? "최근 6개월만 보기" : `이전 기록 ${trend.length - TREND_PREVIEW}개월 더 보기`}</button>}
         {trend.length === 1 && <div style={styles.assetNote}>다음 달로 넘어가 금액을 갱신하면 늘고 준 금액이 여기에 표시돼요. 자산 항목은 다음 달로 그대로 이어져요.</div>}
-      </Card>
+        </div>}
+      </div>
 
       {groups.map((g) => (
         <div key={g.key} className="card-box" style={styles.card}>
@@ -794,6 +808,9 @@ const styles = {
   assetLegend: { display: "flex", flexDirection: "column", gap: 10, flex: 1, minWidth: 180 },
   legendItem: { display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, color: c.body },
   legendDot: { width: 10, height: 10, borderRadius: "50%", flexShrink: 0 },
+  collapseHead: { display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", textAlign: "left" },
+  collapseHint: { fontSize: 12.5, color: c.muted, fontWeight: 600 },
+  moreBtn: { display: "block", width: "100%", marginTop: 12, padding: "10px 0", background: c.surfaceSoft, border: `1px solid ${c.hairline}`, borderRadius: 999, fontSize: 13, fontWeight: 600, color: c.body, cursor: "pointer", fontFamily: "inherit" },
   legendDelta: { paddingLeft: 18, marginTop: 2 },
   deltaBase: { fontSize: 12.5, fontWeight: 600, fontVariantNumeric: "tabular-nums" },
   deltaFlat: { fontSize: 12.5, color: c.mutedSoft },
