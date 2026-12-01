@@ -381,7 +381,27 @@ function Delta({ value }) {
   return <span style={{ ...styles.deltaBase, color: up ? c.primary : c.chartBlue }}>{up ? "▲" : "▼"} {won(Math.abs(value))}원</span>;
 }
 
+const PAGE_SIZE = 3;
+// 목록을 3개씩 나눔. 항목 수가 줄어 현재 페이지가 범위를 벗어나면 마지막 페이지로 보정
+const paginate = (items, page) => {
+  const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const p = Math.min(Math.max(0, page), pages - 1);
+  return { items: items.slice(p * PAGE_SIZE, (p + 1) * PAGE_SIZE), page: p, pages };
+};
+function Pager({ page, pages, onChange }) {
+  if (pages <= 1) return null;
+  return (
+    <div style={styles.pager}>
+      <button style={{ ...styles.pagerBtn, ...(page === 0 ? styles.pagerBtnDisabled : {}) }} disabled={page === 0} onClick={() => onChange(page - 1)}>‹ 이전</button>
+      <span style={styles.pagerLabel}>{page + 1} / {pages}</span>
+      <button style={{ ...styles.pagerBtn, ...(page >= pages - 1 ? styles.pagerBtnDisabled : {}) }} disabled={page >= pages - 1} onClick={() => onChange(page + 1)}>다음 ›</button>
+    </div>
+  );
+}
+
 function Dashboard({ totals, savingsProgress, debtProgress, assetTotals, prevAssets, categoryBreakdown, data, monthHistory }) {
+  const [historyPage, setHistoryPage] = useState(0);
+  const historyPaged = paginate(monthHistory.slice().reverse(), historyPage);
   return (
     <div>
       <div className="grid3" style={styles.grid3}>
@@ -426,7 +446,7 @@ function Dashboard({ totals, savingsProgress, debtProgress, assetTotals, prevAss
       </Card>
       {monthHistory.length > 1 && (
         <Card title="월별 추이">
-          {monthHistory.slice().reverse().map((h) => (
+          {historyPaged.items.map((h) => (
             <div key={h.key} className="history-row" style={styles.historyRow}>
               <span className="h-month" style={styles.historyMonth}>{monthKeyLabel(h.key)}</span>
               <span style={styles.historyStat}>수입 <b style={styles.mono}>{won(h.income)}</b></span>
@@ -435,6 +455,7 @@ function Dashboard({ totals, savingsProgress, debtProgress, assetTotals, prevAss
               {h.assets !== null && <span style={styles.historyStat}>자산 <b style={styles.mono}>{won(h.assets)}</b></span>}
             </div>
           ))}
+          <Pager page={historyPaged.page} pages={historyPaged.pages} onChange={setHistoryPage} />
         </Card>
       )}
     </div>
@@ -618,12 +639,9 @@ function AssetsTab({ month, addMonthRow, removeMonthRow, editMonthRow, assetTota
   const maxTotal = Math.max(0, ...assetHistory.map((h) => h.total));
   const trend = assetHistory.map((h, i) => ({ ...h, delta: i > 0 ? h.total - assetHistory[i - 1].total : null })).reverse();
 
-  // 월별 추이는 계속 쌓이므로 접기/펼치기(기억함) + 최근 6개월만 우선 표시
-  const TREND_PREVIEW = 6;
-  const [trendOpen, setTrendOpen] = useState(() => { try { return localStorage.getItem("ledger-trend-open") !== "0"; } catch (e) { return true; } });
-  const [showAllTrend, setShowAllTrend] = useState(false);
-  const toggleTrend = () => { const next = !trendOpen; setTrendOpen(next); try { localStorage.setItem("ledger-trend-open", next ? "1" : "0"); } catch (e) {} };
-  const visibleTrend = showAllTrend ? trend : trend.slice(0, TREND_PREVIEW);
+  // 월별 추이는 계속 쌓이므로 3개씩 페이징 (최신 달이 1페이지)
+  const [trendPage, setTrendPage] = useState(0);
+  const trendPaged = paginate(trend, trendPage);
 
   return (
     <div>
@@ -640,14 +658,9 @@ function AssetsTab({ month, addMonthRow, removeMonthRow, editMonthRow, assetTota
           : hasRows && <div style={styles.assetNote}>앞달 자산 기록이 없어 증감은 다음 달부터 비교돼요.</div>}
       </Card>
 
-      <div className="card-box" style={styles.card}>
-        <button style={styles.collapseHead} onClick={toggleTrend} aria-expanded={trendOpen}>
-          <span style={{ ...styles.cardTitle, marginBottom: 0 }}>월별 자산 추이</span>
-          <span style={styles.collapseHint}>{trend.length > 0 ? `${trend.length}개월 ` : ""}{trendOpen ? "접기 ▴" : "펼치기 ▾"}</span>
-        </button>
-        {trendOpen && <div style={{ marginTop: 14 }}>
+      <Card title="월별 자산 추이">
         {trend.length === 0 && <EmptyState text="자산 항목을 입력하면 월별 추이가 쌓여요." />}
-        {visibleTrend.map((h) => (
+        {trendPaged.items.map((h) => (
           <div key={h.key} style={styles.trendRow}>
             <div style={styles.trendHead}>
               <span style={styles.historyMonth}>{monthKeyLabel(h.key)}</span>
@@ -659,10 +672,9 @@ function AssetsTab({ month, addMonthRow, removeMonthRow, editMonthRow, assetTota
             </div>
           </div>
         ))}
-        {trend.length > TREND_PREVIEW && <button style={styles.moreBtn} onClick={() => setShowAllTrend(!showAllTrend)}>{showAllTrend ? "최근 6개월만 보기" : `이전 기록 ${trend.length - TREND_PREVIEW}개월 더 보기`}</button>}
+        <Pager page={trendPaged.page} pages={trendPaged.pages} onChange={setTrendPage} />
         {trend.length === 1 && <div style={styles.assetNote}>다음 달로 넘어가 금액을 갱신하면 늘고 준 금액이 여기에 표시돼요. 자산 항목은 다음 달로 그대로 이어져요.</div>}
-        </div>}
-      </div>
+      </Card>
 
       {groups.map((g) => (
         <div key={g.key} className="card-box" style={styles.card}>
@@ -808,9 +820,10 @@ const styles = {
   assetLegend: { display: "flex", flexDirection: "column", gap: 10, flex: 1, minWidth: 180 },
   legendItem: { display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, color: c.body },
   legendDot: { width: 10, height: 10, borderRadius: "50%", flexShrink: 0 },
-  collapseHead: { display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", textAlign: "left" },
-  collapseHint: { fontSize: 12.5, color: c.muted, fontWeight: 600 },
-  moreBtn: { display: "block", width: "100%", marginTop: 12, padding: "10px 0", background: c.surfaceSoft, border: `1px solid ${c.hairline}`, borderRadius: 999, fontSize: 13, fontWeight: 600, color: c.body, cursor: "pointer", fontFamily: "inherit" },
+  pager: { display: "flex", justifyContent: "center", alignItems: "center", gap: 14, marginTop: 14 },
+  pagerBtn: { padding: "7px 14px", borderRadius: 999, border: `1px solid ${c.hairline}`, background: c.canvas, fontSize: 13, fontWeight: 600, color: c.ink, cursor: "pointer", fontFamily: "inherit" },
+  pagerBtnDisabled: { color: c.mutedSoft, background: c.surfaceSoft, cursor: "not-allowed" },
+  pagerLabel: { fontSize: 13, color: c.muted, fontVariantNumeric: "tabular-nums", minWidth: 44, textAlign: "center" },
   legendDelta: { paddingLeft: 18, marginTop: 2 },
   deltaBase: { fontSize: 12.5, fontWeight: 600, fontVariantNumeric: "tabular-nums" },
   deltaFlat: { fontSize: 12.5, color: c.mutedSoft },
